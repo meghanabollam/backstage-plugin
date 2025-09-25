@@ -7,26 +7,22 @@
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
+ * Unless required by applicable law or agreed to in writing,
  * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+ * either express or implied.
+ * See the License for the specific language governing permissions
+ * and limitations under the License.
  */
 
 import {
   CircleCIOptions,
-  getMe,
-  getBuildSummaries,
-  getFullBuild,
-  postBuildActions,
-  BuildAction,
   BuildWithSteps,
   BuildStepAction,
   BuildSummary,
   GitType,
 } from 'circleci-api';
-import { createApiRef, DiscoveryApi } from '@backstage/core-plugin-api';
+import { createApiRef, DiscoveryApi, IdentityApi } from '@backstage/core-plugin-api';
 
 /** @public */
 export { GitType };
@@ -44,24 +40,39 @@ const DEFAULT_PROXY_PATH = '/circleci/api';
 /** @public */
 export class CircleCIApi {
   private readonly discoveryApi: DiscoveryApi;
+  private readonly identityApi: IdentityApi;
   private readonly proxyPath: string;
 
   constructor(options: {
     discoveryApi: DiscoveryApi;
+    identityApi: IdentityApi;
     /**
      * Path to use for requests via the proxy, defaults to /circleci/api
      */
     proxyPath?: string;
   }) {
     this.discoveryApi = options.discoveryApi;
+    this.identityApi = options.identityApi;
     this.proxyPath = options.proxyPath ?? DEFAULT_PROXY_PATH;
   }
 
   async retry(buildNumber: number, options: Partial<CircleCIOptions>) {
-    return postBuildActions('', buildNumber, BuildAction.RETRY, {
-      circleHost: await this.getApiUrl(),
-      ...options.vcs,
+    const vcsType = options.vcs?.type || 'bitbucket';
+    const owner = options.vcs?.owner || '';
+    const repo = options.vcs?.repo || '';
+    const url = `${await this.getApiUrl()}/project/${vcsType}/${owner}/${repo}/${buildNumber}/retry`;
+    const requestOptions = await this.getRequestOptions();
+
+    const response = await fetch(url, {
+      method: 'POST',
+      ...requestOptions,
     });
+
+    if (!response.ok) {
+      throw new Error(`Failed to retry build: ${response.status}`);
+    }
+
+    return response.json();
   }
 
   async getBuilds(
@@ -69,30 +80,62 @@ export class CircleCIApi {
     options: Partial<CircleCIOptions>,
   ) {
     const { limit = 10, offset = 0 } = pagination;
-    return getBuildSummaries('', {
-      options: {
-        limit,
-        offset,
-      },
-      vcs: {},
-      circleHost: await this.getApiUrl(),
-      ...options,
-    });
+    const vcsType = options.vcs?.type || 'bitbucket';
+    const owner = options.vcs?.owner || '';
+    const repo = options.vcs?.repo || '';
+    const url = `${await this.getApiUrl()}/project/${vcsType}/${owner}/${repo}?limit=${limit}&offset=${offset}`;
+    const requestOptions = await this.getRequestOptions();
+
+    const response = await fetch(url, requestOptions);
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch builds: ${response.status}`);
+    }
+
+    return response.json();
   }
 
-  async getUser(options: Partial<CircleCIOptions>) {
-    return getMe('', { circleHost: await this.getApiUrl(), ...options });
+  async getUser(_options?: Partial<CircleCIOptions>) {
+    const url = `${await this.getApiUrl()}/me`;
+    const requestOptions = await this.getRequestOptions();
+
+    const response = await fetch(url, requestOptions);
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch user: ${response.status}`);
+    }
+
+    return response.json();
   }
 
   async getBuild(buildNumber: number, options: Partial<CircleCIOptions>) {
-    return getFullBuild('', buildNumber, {
-      circleHost: await this.getApiUrl(),
-      ...options.vcs,
-    });
+    const vcsType = options.vcs?.type || 'bitbucket';
+    const owner = options.vcs?.owner || '';
+    const repo = options.vcs?.repo || '';
+    const url = `${await this.getApiUrl()}/project/${vcsType}/${owner}/${repo}/${buildNumber}`;
+    const requestOptions = await this.getRequestOptions();
+
+    const response = await fetch(url, requestOptions);
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch build: ${response.status}`);
+    }
+
+    return response.json();
   }
 
   private async getApiUrl() {
     const proxyUrl = await this.discoveryApi.getBaseUrl('proxy');
     return proxyUrl + this.proxyPath;
+  }
+
+  private async getRequestOptions(): Promise<RequestInit> {
+    const { token } = await this.identityApi.getCredentials();
+    return {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+    };
   }
 }
